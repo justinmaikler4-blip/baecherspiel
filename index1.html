@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>Becherspiel</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+html,body{height:100%;overflow:hidden;background:#232b38;color:#e8e6e1;font-family:system-ui,-apple-system,sans-serif}
+#app{display:flex;flex-direction:column;height:100vh;height:100dvh;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header{display:flex;justify-content:space-between;padding:14px 16px;font-size:16px;font-weight:600}
+#msg{text-align:center;font-size:22px;font-weight:700;min-height:64px;padding:4px 16px}
+#stage{flex:1;min-height:0}
+canvas{display:block;width:100%;height:100%;touch-action:manipulation;cursor:pointer}
+footer{display:flex;justify-content:center;gap:10px;padding:14px;min-height:88px}
+.pick{flex:1;max-width:150px;padding:10px 4px;line-height:1.3}
+.pick small{display:block;font-size:13px;font-weight:500}
+button{font:inherit;font-weight:700;font-size:18px;border:0;border-radius:12px;padding:12px 24px;background:#a8c5b5;color:#1f2a2e;cursor:pointer}
+button.alt{background:#ffffff26;color:#fff}
+button[hidden]{display:none}
+</style>
+</head>
+<body>
+<div id="app">
+  <header><span id="level"></span><span id="count"></span><span id="best"></span></header>
+  <div id="msg" aria-live="polite"></div>
+  <div id="stage"><canvas></canvas></div>
+  <footer>
+    <button class="pick" data-n="3"></button><button class="pick" data-n="4"></button><button class="pick" data-n="5"></button>
+    <button id="go" hidden>Nochmal</button><button id="menu" class="alt" hidden>Becher wählen</button>
+  </footer>
+</div>
+<script>
+// Millisekunden pro Tausch: jedes Level 8 % schneller
+const speed=()=>Math.max(80,320*Math.pow(.92,level-1));
+const $=id=>document.getElementById(id);
+const cv=document.querySelector('canvas'),ctx=cv.getContext('2d');
+let W=0,H=0;
+let level=1,count=3,best=0,state='menu',cups=[],ball=0,queue=[],anim=null,last=0;
+// Rekord = höchstes geschafftes Level, getrennt für 3, 4 und 5 Becher
+const records={3:0,4:0,5:0};
+for(const n in records){try{records[n]=+localStorage.getItem('becherRekord'+n)||0}catch(e){}}
+
+function hud(){
+  const menu=state==='menu';
+  $('level').textContent=menu?'':'Level '+level;
+  $('count').textContent=menu?'':count+' Becher';
+  $('best').textContent=menu?'':'Rekord: '+records[count];
+}
+function setup(){
+  cups=Array.from({length:count},(_,i)=>({slot:i,lift:0,x:null,y:null,s:1}));
+  ball=Math.floor(Math.random()*cups.length);
+}
+function layout(){
+  const n=cups.length, rows=(W/n<68&&H>260)?2:1, cols=Math.ceil(n/rows);
+  const cw=Math.min(W/cols*.8,130,H/(rows*2.3));
+  return {n,rows,cols,cw,ch:cw*1.15};
+}
+function slotPos(i,L){
+  const row=Math.floor(i/L.cols), inRow=row===L.rows-1?L.n-row*L.cols:L.cols;
+  const col=i-row*L.cols, gap=W/L.cols;
+  return {x:W/2+(col-(inRow-1)/2)*gap, y:H*(row+1)/(L.rows+.6)+L.ch*.3};
+}
+
+// ---- Animationen (pausieren automatisch, wenn der Tab im Hintergrund ist) ----
+const tween=(dur,step,done)=>queue.push({dur,step,done,t:0});
+const wait=ms=>tween(ms,()=>{});
+const lift=(cup,from,to,dur=300)=>tween(dur,p=>cup.lift=from+(to-from)*p);
+function swap(dur){
+  let a,b,front;
+  tween(dur,p=>{
+    if(!a){ // erst beim Start auswählen
+      const i=Math.random()<.45?ball:Math.floor(Math.random()*cups.length);
+      let j=Math.floor(Math.random()*(cups.length-1)); if(j>=i)j++;
+      a=cups[i];b=cups[j];a.from=a.slot;b.from=b.slot;front=Math.random()<.5?1:-1;
+    }
+    const L=layout(),A=slotPos(a.from,L),B=slotPos(b.from,L);
+    const dx=B.x-A.x,dy=B.y-A.y,len=Math.hypot(dx,dy);
+    let nx=-dy/len,ny=dx/len; if(ny<0||(ny===0&&nx<0)){nx=-nx;ny=-ny}
+    const e=p<.5?2*p*p:1-Math.pow(-2*p+2,2)/2, arc=Math.sin(Math.PI*e)*L.ch*.6*front;
+    a.x=A.x+dx*e+nx*arc; a.y=A.y+dy*e+ny*arc;
+    b.x=B.x-dx*e-nx*arc; b.y=B.y-dy*e-ny*arc;
+    a.s=1+Math.sin(Math.PI*e)*.12*front; b.s=2-a.s;
+  },()=>{a.slot=b.from;b.slot=a.from;a.x=a.y=b.x=b.y=null;a.s=b.s=1});
+}
+
+// show=true: neue Runde, Kugel wird gezeigt. Sonst bleibt alles liegen, wo es ist.
+function round(show){
+  state='busy';
+  document.querySelectorAll('footer button').forEach(b=>b.hidden=true);
+  if(show){
+    setup();
+    $('msg').textContent='Merk dir die Kugel!';
+    const c=cups[ball];
+    wait(250);lift(c,0,1);wait(800);lift(c,1,0);
+  }
+  hud();
+  tween(1,()=>{},()=>$('msg').textContent='Schau genau hin …');
+  wait(350);
+  const swaps=10+Math.min(level,14);
+  for(let i=0;i<swaps;i++){swap(speed());wait(15)}
+  tween(1,()=>{},()=>{state='guess';$('msg').textContent='Wo ist die Kugel?'});
+}
+
+function showMenu(){
+  state='menu';count=3;setup();hud();
+  $('msg').textContent='Wie viele Becher?';
+  $('go').hidden=$('menu').hidden=true;
+  document.querySelectorAll('.pick').forEach(b=>{
+    const n=b.dataset.n;b.hidden=false;
+    b.innerHTML=n+' Becher<small>Rekord: '+records[n]+'</small>';
+  });
+}
+
+function guess(i){
+  if(state!=='guess')return;
+  state='busy';
+  const right=i===ball;
+  lift(cups[i],0,1,250);
+  if(!right){wait(400);lift(cups[ball],0,1)}
+  wait(150);
+  tween(1,()=>{},()=>{
+    if(!right){
+      state='over';
+      $('msg').textContent='Daneben! Geschafft: Level '+(level-1);
+      $('go').hidden=$('menu').hidden=false;
+      return;
+    }
+    const isNew=level>records[count];
+    if(isNew){records[count]=level;try{localStorage.setItem('becherRekord'+count,level)}catch(e){}}
+    $('msg').textContent='Richtig! '+(isNew?'Neuer Rekord 🏆':'Jetzt schneller ⚡');
+    $('best').textContent='Rekord: '+records[count];
+    // aufgedeckten Becher senken und von hier aus weitermischen
+    wait(700);lift(cups[i],1,0);
+    tween(1,()=>{},()=>{level++;round(false)});
+  });
+}
+
+document.querySelectorAll('.pick').forEach(b=>b.onclick=()=>{count=+b.dataset.n;level=1;round(true)});
+$('go').onclick=()=>{level=1;round(true)};
+$('menu').onclick=showMenu;
+
+cv.addEventListener('pointerdown',e=>{
+  if(state!=='guess')return;
+  const r=cv.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top,L=layout();
+  const i=cups.findIndex(c=>{const p=slotPos(c.slot,L);return Math.abs(x-p.x)<W/L.cols/2&&y>p.y-L.ch*1.2&&y<p.y+L.ch*.25});
+  if(i>=0)guess(i);
+});
+addEventListener('keydown',e=>{ // Computer: Zahlentasten (0 = zehnter Becher)
+  if(!/^[0-9]$/.test(e.key))return;
+  const slot=(+e.key||10)-1, i=cups.findIndex(c=>c.slot===slot);
+  if(i>=0)guess(i);
+});
+
+function drawCup(x,y,w,h){
+  const g=ctx.createLinearGradient(x-w/2,0,x+w/2,0);
+  g.addColorStop(0,'#5d7590');g.addColorStop(.35,'#93abc4');g.addColorStop(1,'#526882');
+  ctx.fillStyle=g;ctx.beginPath();
+  ctx.moveTo(x-w/2,y);ctx.lineTo(x-w*.32,y-h+w*.1);
+  ctx.quadraticCurveTo(x,y-h-w*.1,x+w*.32,y-h+w*.1);
+  ctx.lineTo(x+w/2,y);ctx.quadraticCurveTo(x,y+w*.16,x-w/2,y);ctx.fill();
+  ctx.strokeStyle='#e6ddca';ctx.lineWidth=Math.max(2,w*.045);ctx.beginPath();
+  ctx.moveTo(x-w*.455,y-h*.18);ctx.quadraticCurveTo(x,y-h*.18+w*.13,x+w*.455,y-h*.18);ctx.stroke();
+}
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  const L=layout();
+  const list=cups.map((c,i)=>{const p=slotPos(c.slot,L);return {c,i,x:c.x??p.x,y:c.y??p.y}}).sort((a,b)=>a.y-b.y);
+  for(const {c,i,x,y} of list){
+    const w=L.cw*c.s,h=L.ch*c.s;
+    ctx.fillStyle='#0004';ctx.beginPath();ctx.ellipse(x,y+w*.05,w*.56,w*.13,0,0,7);ctx.fill();
+    if(i===ball&&c.lift>0){
+      const r=w*.2,g=ctx.createRadialGradient(x-r*.3,y-r*1.3,r*.1,x,y-r,r);
+      g.addColorStop(0,'#fbeadb');g.addColorStop(1,'#d9925f');
+      ctx.fillStyle=g;ctx.beginPath();ctx.arc(x,y-r,r,0,7);ctx.fill();
+    }
+    drawCup(x,y-c.lift*h*.65,w,h);
+  }
+}
+function resize(){
+  const r=$('stage').getBoundingClientRect(),d=window.devicePixelRatio||1;
+  W=r.width;H=r.height;cv.width=W*d;cv.height=H*d;ctx.setTransform(d,0,0,d,0,0);
+}
+function loop(now){
+  const dt=Math.min(now-last,50);last=now;
+  if(!anim)anim=queue.shift();
+  if(anim){
+    anim.t+=dt;const p=Math.min(1,anim.t/anim.dur);
+    anim.step(p);
+    if(p===1){anim.done&&anim.done();anim=null}
+  }
+  draw();requestAnimationFrame(loop);
+}
+addEventListener('resize',resize);
+showMenu();resize();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
